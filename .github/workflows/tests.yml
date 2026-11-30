@@ -1,0 +1,36 @@
+name: Tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths-ignore: ['Formula/**'] # formula commits from sync.yml are tested before publishing
+permissions:
+  contents: read
+jobs:
+  generator:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: python3 -m py_compile scripts/sync_formulae.py
+      - name: Committed formulae match their GITTOOL.yaml
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/sync_formulae.py --check && exit 0
+          rc=$?
+          if [ "$rc" -eq 1 ]; then
+            echo "::warning::Formulae are behind their latest tags; the Sync formulae workflow will update them."
+            exit 0
+          fi
+          exit "$rc"
+
+  formulae:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: Homebrew/actions/setup-homebrew@b4c226ae32acab42c7c2c0745ad224a1e9958022 # main
+      - run: scripts/test_formulae.sh
