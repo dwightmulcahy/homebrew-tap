@@ -3,7 +3,7 @@ name: Sync formulae
 # release tag, tests the changed formulae on macOS and Linux, then commits them.
 on:
   schedule:
-    - cron: '23 */6 * * *'
+    - cron: '23 8 * * *'
   workflow_dispatch:
   repository_dispatch:
     types: [tool-released]
