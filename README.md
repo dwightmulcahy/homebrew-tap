@@ -18,7 +18,7 @@ Homebrew installs each tool's dependencies (for example `gh` and Python for `git
 
 ## How formulae are maintained
 
-Formulae are generated, not hand-written. [`scripts/sync_formulae.py`](scripts/sync_formulae.py) runs every 6 hours, or on demand from the **Sync formulae** workflow. Each run:
+Formulae are generated, not hand-written. [`scripts/sync_formulae.py`](scripts/sync_formulae.py) runs every 24 hours (08:23 UTC), or on demand from the **Sync formulae** workflow. Each run:
 
 1. Lists the owner's public repos named `git-*`, skipping forks and archived repos.
 2. Finds each repo's highest stable SemVer tag and reads `GITTOOL.yaml` at that tag. Repos without the file are skipped.
