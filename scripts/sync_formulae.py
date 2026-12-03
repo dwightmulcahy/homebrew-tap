@@ -4,8 +4,9 @@
 For each public, non-fork, non-archived repo named git-*:
   1. find the highest stable SemVer tag,
   2. read GITTOOL.yaml at that tag,
-  3. pick the source: the release asset named like the script (preferred, verified
-     against the declared checksums file) or the tag's source tarball,
+  3. pick the source: per-platform release binaries when the manifest declares
+     `binary:` (verified against the checksums file), else the release asset named
+     like the script (verified the same way), else the tag's source tarball,
   4. write Formula/<repo>.rb if it changed.
 
 Stdlib only. Set GITHUB_TOKEN to raise the API rate limit.
@@ -32,6 +33,9 @@ SYSTEM_PROVIDED = {'git', 'bash', 'sh', 'awk', 'sed', 'grep', 'curl', 'tar'}
 # GITTOOL.yaml requirement name -> Homebrew formula name, where they differ.
 BREW_NAMES = {'python3': PYTHON_FORMULA, 'python': PYTHON_FORMULA}
 SEMVER = re.compile(r'^v?(\d+)\.(\d+)\.(\d+)$')
+# GITTOOL.yaml platform -> Homebrew OS block; Go-style arch -> Homebrew CPU block.
+OS_BLOCKS = (('darwin', 'on_macos'), ('linux', 'on_linux'))
+ARCH_BLOCKS = (('arm64', 'on_arm'), ('amd64', 'on_intel'))
 
 
 class SyncError(Exception):
@@ -114,6 +118,12 @@ def validate(manifest):
             raise SyncError(f'invalid {key} path')
     if not first(manifest, 'script'):
         raise SyncError('missing script')
+    binary = first(manifest, 'binary')
+    if binary:
+        if not re.fullmatch(r'[A-Za-z0-9._-]*\{os\}[A-Za-z0-9._-]*\{arch\}[A-Za-z0-9._-]*', binary):
+            raise SyncError('binary must be an asset name containing {os} then {arch}')
+        if not first(manifest, 'checksums'):
+            raise SyncError('binary requires checksums')
 
 
 # --- Ruby rendering ---------------------------------------------------------------
@@ -155,9 +165,11 @@ def render(info):
     lines += [
         f'  desc {rb(info["desc"])}',
         f'  homepage {rb(info["homepage"])}',
-        f'  url {rb(info["url"])}',
     ]
-    lines.append(f'  sha256 {rb(info["sha256"])}')
+    binaries = info.get('binaries')
+    if not binaries:
+        lines.append(f'  url {rb(info["url"])}')
+        lines.append(f'  sha256 {rb(info["sha256"])}')
     if info['license']:
         lines.append(f'  license {rb(info["license"])}')
     lines.append('')
@@ -170,8 +182,21 @@ def render(info):
     if info['platform']:
         lines.append(f'  depends_on :{info["platform"]}')
     lines += [f'  depends_on {rb(dep)}' for dep in info['deps']]
+    for os_name, os_block in OS_BLOCKS if binaries else ():
+        if not any(key[0] == os_name for key in binaries):
+            continue
+        lines += ['', f'  {os_block} do']
+        for arch, arch_block in ARCH_BLOCKS:
+            url, sha = binaries[(os_name, arch)]
+            lines += [f'    {arch_block} do', f'      url {rb(url)}', f'      sha256 {rb(sha)}', '    end']
+        lines.append('  end')
     lines += ['', '  def install']
-    if info['script_path'] == info['command']:
+    if binaries:
+        pattern = info['binary'].replace('{os}', '#{os}').replace('{arch}', '#{arch}')
+        lines.append('    os = OS.mac? ? "darwin" : "linux"')
+        lines.append('    arch = Hardware::CPU.arm? ? "arm64" : "amd64"')
+        lines.append(f'    bin.install "{pattern}" => {rb(info["command"])}')
+    elif info['script_path'] == info['command']:
         lines.append(f'    bin.install {rb(info["script_path"])}')
     else:
         lines.append(f'    bin.install {rb(info["script_path"])} => {rb(info["command"])}')
@@ -217,22 +242,48 @@ def tool_info(repo):
         print(f'  warning: {full_name}: install/uninstall commands are not supported by Homebrew; ignored',
               file=sys.stderr)
 
-    # Source: release asset named like the script, else the tag tarball.
+    platforms = set(split_list(first(manifest, 'platforms'))) or {'linux', 'darwin'}
+    if not platforms & {'linux', 'darwin'}:
+        raise SyncError('no supported platforms (linux, darwin)')
+    platform = None if {'linux', 'darwin'} <= platforms else ('macos' if 'darwin' in platforms else 'linux')
+
+    # Source: per-platform binaries, else release asset named like the script, else the tag tarball.
     release = api_or_none(f'repos/{full_name}/releases/tags/{tag}')
     assets = {a['name']: a['browser_download_url'] for a in (release or {}).get('assets', [])}
+    sums_name = first(manifest, 'checksums')
+
+    def checksums():
+        if sums_name not in assets:
+            raise SyncError(f'{sums_name} not attached to release {tag}')
+        sums, _ = http_get(assets[sums_name])
+        return {parts[1].lstrip('*'): parts[0] for parts in
+                (line.split() for line in sums.decode().splitlines()) if len(parts) == 2}
+
+    binary, binaries = first(manifest, 'binary'), None
     asset_url = assets.get(script.rsplit('/', 1)[-1])
-    if asset_url and not man:
+    if binary:
+        if man:
+            raise SyncError('binary and man cannot be combined')
+        expected, binaries = checksums(), {}
+        for os_name, _ in OS_BLOCKS:
+            if os_name not in platforms:
+                continue
+            for arch, _ in ARCH_BLOCKS:
+                name = binary.replace('{os}', os_name).replace('{arch}', arch)
+                if name not in assets:
+                    raise SyncError(f'binary {name} not attached to release {tag}')
+                data, _ = http_get(assets[name])
+                sha = hashlib.sha256(data).hexdigest()
+                if expected.get(name) != sha:
+                    raise SyncError(f'binary {name} does not match {sums_name}')
+                binaries[(os_name, arch)] = (assets[name], sha)
+        url = sha = None
+        script_path, head, from_release = None, b'', True
+    elif asset_url and not man:
         data, _ = http_get(asset_url)
         sha = hashlib.sha256(data).hexdigest()
-        sums_name = first(manifest, 'checksums')
-        if sums_name:
-            if sums_name not in assets:
-                raise SyncError(f'{sums_name} not attached to release {tag}')
-            sums, _ = http_get(assets[sums_name])
-            expected = {parts[1].lstrip('*'): parts[0] for parts in
-                        (line.split() for line in sums.decode().splitlines()) if len(parts) == 2}
-            if expected.get(script.rsplit('/', 1)[-1]) != sha:
-                raise SyncError(f'release asset does not match {sums_name}')
+        if sums_name and checksums().get(script.rsplit('/', 1)[-1]) != sha:
+            raise SyncError(f'release asset does not match {sums_name}')
         url, script_path, head, from_release = asset_url, script.rsplit('/', 1)[-1], data[:200], True
     else:
         url = f'https://github.com/{full_name}/archive/refs/tags/{tag}.tar.gz'
@@ -262,11 +313,6 @@ def tool_info(repo):
         deps.append(PYTHON_FORMULA)
     deps = sorted(dict.fromkeys(deps))
 
-    platforms = set(split_list(first(manifest, 'platforms'))) or {'linux', 'darwin'}
-    if not platforms & {'linux', 'darwin'}:
-        raise SyncError('no supported platforms (linux, darwin)')
-    platform = None if {'linux', 'darwin'} <= platforms else ('macos' if 'darwin' in platforms else 'linux')
-
     license_id = (repo.get('license') or {}).get('spdx_id')
     return {
         'repo': full_name, 'tag': tag, 'formula': formula, 'command': command,
@@ -274,6 +320,7 @@ def tool_info(repo):
         'homepage': repo['html_url'], 'url': url, 'sha256': sha,
         'license': license_id if license_id and license_id != 'NOASSERTION' else None,
         'from_release': from_release, 'deps': deps,
+        'binary': binary or None, 'binaries': binaries,
         'platform': platform, 'script_path': script_path, 'man_path': man or None,
         'python_shebang': is_python and any(d.startswith('python@') for d in deps),
         'test': shlex.split(first(manifest, 'test', '--help')),
