@@ -39,11 +39,15 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # setup-homebrew re-checks out this repo as the tap, so download the
+      # generated formulae after it or the committed ones are tested instead.
+      - uses: Homebrew/actions/setup-homebrew@b4c226ae32acab42c7c2c0745ad224a1e9958022 # main
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: formulae
           path: Formula/
-      - uses: Homebrew/actions/setup-homebrew@b4c226ae32acab42c7c2c0745ad224a1e9958022 # main
+      - name: Generated formulae are in place
+        run: git diff --stat -- Formula/
       - run: scripts/test_formulae.sh ${{ needs.generate.outputs.changed }}
 
   publish:
