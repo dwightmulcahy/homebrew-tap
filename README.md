@@ -22,7 +22,7 @@ Formulae are generated, not hand-written. [`scripts/sync_formulae.py`](scripts/s
 
 1. Lists the owner's public repos named `git-*`, skipping forks and archived repos.
 2. Finds each repo's highest stable SemVer tag and reads `GITTOOL.yaml` at that tag. Repos without the file are skipped.
-3. Uses the release asset with the script's name if the release has one, checked against the manifest's `checksums` file. Otherwise it uses the tag's source tarball.
+3. If the manifest declares `binary`, uses the release's per-platform binaries (macOS and Linux, Intel and ARM), each checked against the `checksums` file. Otherwise it uses the release asset with the script's name if the release has one, checked the same way, or else the tag's source tarball.
 4. Writes `Formula/<repo>.rb`, runs `brew style`, `audit`, `install` and `test` on macOS and Linux, and commits only if everything passes.
 
 ### Publishing a new tool or version
@@ -36,6 +36,9 @@ description: Report commits ahead of the latest GitHub release   # brew desc: â‰
 script: git-unreleased            # path in the repo (or name of the release asset)
 requires: git, python3>=3.10, gh  # mapped to brew deps; git/bash/sh are assumed present
 checksums: SHA256SUMS             # optional release asset used to verify the script
+                                  # (required with `binary`)
+binary: git-unreleased-{os}-{arch} # optional prebuilt release assets; {os} is darwin/linux,
+                                  # {arch} is amd64/arm64; replaces `script` for Homebrew
 platforms: linux, darwin          # optional; one value adds `depends_on :macos` / `:linux`
 man: docs/git-unreleased.1        # optional man page (forces the source tarball)
 brew: gh, python@3.14             # optional: exact brew deps, overriding `requires`
@@ -45,6 +48,7 @@ test: --version                   # optional: args for `brew test` (default --he
 
 Rules:
 - One `key: value` per line, no nesting. `#` starts a comment.
+- With `binary`, every declared platform must have both an `amd64` and an `arm64` asset in the release, or the sync fails and keeps the previous formula. `script` stays required for other installers. `binary` cannot be combined with `man`.
 - A Python script (one with a `python` shebang) gets a `python@3.x` dependency, and the installed copy's shebang is pointed at that Python.
 - `install`/`uninstall` keys are ignored, because Homebrew formulae can't run arbitrary setup commands.
 
@@ -63,5 +67,6 @@ A tool's release workflow can trigger a sync right after it publishes:
 ```sh
 python3 scripts/sync_formulae.py            # regenerate (GITHUB_TOKEN optional)
 python3 scripts/sync_formulae.py --check    # exit 1 if anything is out of date
+python3 -m unittest discover tests          # offline generator tests
 scripts/test_formulae.sh [formula...]       # style, audit, install, test
 ```
